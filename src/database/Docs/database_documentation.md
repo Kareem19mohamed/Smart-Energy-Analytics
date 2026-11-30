@@ -1,207 +1,131 @@
-# Database Module Documentation
-## Smart Energy Analytics & Prediction Project
+﻿# Database Module Documentation (`ElectricityDB`)
+**Smart Energy Analytics Project — Microsoft SQL Server (T-SQL)**
 
-### Overview
-This document provides the complete technical documentation for the database layer (`ElectricityDB`) of the Smart Energy Analytics project. It covers the relational schema, data dictionary, constraints and indexes, data transformation and loading pipeline, pre-load and post-load validation framework, analytical serving views, and business insights built on Microsoft SQL Server.
-
----
-
-### Table of Contents
-1. [Schema Overview & Design](#1-schema-overview--design)
-2. [Table Definitions & Data Dictionary](#2-table-definitions--data-dictionary)
-3. [Constraints & Indexes](#3-constraints--indexes)
-4. [Data Transformation & Loading Pipeline](#4-data-transformation--loading-pipeline)
-5. [Data Quality & Validation Framework](#5-data-quality--validation-framework)
-6. [Analytical Views & Serving Layer](#6-analytical-views--serving-layer)
-7. [Key Business Insights](#7-key-business-insights)
-8. [Module Structure](#8-module-structure)
+> **Overview:** This module stores and validates **119,375** smart meter readings (15-minute intervals) across 3 households in SQL Server, and provides ready-to-use analytical views for the Dashboard and Machine Learning teams.
 
 ---
 
-## 1. Schema Overview & Design
+## 1. ERD, Schema Mapping & Use Case
 
-**Database:** `ElectricityDB`  
-**Engine:** Microsoft SQL Server (T-SQL)  
-**Architecture:** Relational — Parent/Child (One-to-Many)
+### 1.1 Entity-Relationship Diagram (ERD)
+The database uses a **One-to-Many (1:M)** relationship between two tables:
+- **`dbo.Households` (Strong Entity):** Stores the 3 households (`PK: household_id`). A house can exist before readings are added (*Partial Participation*).
+- **`dbo.ElectricityReadings` (Weak Entity):** Stores the 15-minute sensor readings (`Composite PK: household_id + reading_time`). Every reading must belong to a house (*Total Participation*).
 
-The database consists of two relational tables with a One-to-Many (`1:N`) relationship:
-- **Households (`dbo.Households`):** Parent table with a standard Primary Key: `household_id`.
-- **ElectricityReadings (`dbo.ElectricityReadings`):** Child table with a Composite Primary Key: `(household_id, reading_time)` and a Foreign Key referencing `dbo.Households(household_id)`.
-
-```
-┌──────────────────────────────────────┐
-│            dbo.Households            │
-│  ──────────────────────────────────  │
-│  household_id   [PK]  VARCHAR(20)    │
-│  source_file          VARCHAR(100)   │
-│  description          NVARCHAR(255)  │
-│  created_at           DATETIME2      │
-└──────────────────┬───────────────────┘
-                   │  1
-                   │
-                   │  One-to-Many (1:N)
-                   │
-                   │  ∞
-┌──────────────────▼───────────────────┐
-│        dbo.ElectricityReadings       │
-│  ──────────────────────────────────  │
-│  household_id   [PK, FK] VARCHAR(20) │
-│  reading_time   [PK]     DATETIME2(0)│
-│  V, A, P_agg             FLOAT       │
-│  ac_1, ac_2, boiler      FLOAT       │
-│  fridge, washing_machine FLOAT       │
-│  issues                  FLOAT       │
-│  internal_temp/humidity  FLOAT       │
-│  external_temp/humidity  FLOAT       │
-└──────────────────────────────────────┘
-```
+![Entity-Relationship Diagram](data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMTAwMCIgaGVpZ2h0PSI0MzAiIHZpZXdCb3g9IjAgMCAxMDAwIDQzMCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIiBzdHlsZT0iYmFja2dyb3VuZDojZmZmZmZmOyBmb250LWZhbWlseTonU2Vnb2UgVUknLCBBcmlhbCwgc2Fucy1zZXJpZjsiPgogIDxkZWZzPgogICAgPG1hcmtlciBpZD0iY3Jvd2Zvb3QiIG1hcmtlcldpZHRoPSIxNiIgbWFya2VySGVpZ2h0PSIxNiIgcmVmWD0iMTQiIHJlZlk9IjgiIG9yaWVudD0iYXV0byI+CiAgICAgIDxwYXRoIGQ9Ik0gMCw4IEwgMTQsOCBNIDE0LDEgTCA0LDggTCAxNCwxNSBNIDQsMiBMIDQsMTQiIHN0cm9rZT0iIzFlNDBhZiIgc3Ryb2tlLXdpZHRoPSIyIiBmaWxsPSJub25lIi8+CiAgICA8L21hcmtlcj4KICAgIDxtYXJrZXIgaWQ9Im9uZWJhciIgbWFya2VyV2lkdGg9IjE2IiBtYXJrZXJIZWlnaHQ9IjE2IiByZWZYPSIwIiByZWZZPSI4IiBvcmllbnQ9ImF1dG8iPgogICAgICA8cGF0aCBkPSJNIDgsMiBMIDgsMTQgTSAxMywyIEwgMTMsMTQiIHN0cm9rZT0iIzFlNDBhZiIgc3Ryb2tlLXdpZHRoPSIyIiBmaWxsPSJub25lIi8+CiAgICA8L21hcmtlcj4KICA8L2RlZnM+CiAgPHJlY3QgeD0iMjAiIHk9Ijk1IiB3aWR0aD0iMzYwIiBoZWlnaHQ9IjIxMCIgcng9IjgiIGZpbGw9IiNmZmZmZmYiIHN0cm9rZT0iIzFlM2E4YSIgc3Ryb2tlLXdpZHRoPSIyLjUiLz4KICA8cmVjdCB4PSIyMCIgeT0iOTUiIHdpZHRoPSIzNjAiIGhlaWdodD0iNDIiIHJ4PSI4IiBmaWxsPSIjMWUzYThhIi8+CiAgPHRleHQgeD0iMjAwIiB5PSIxMjIiIGZpbGw9IiNmZmZmZmYiIGZvbnQtc2l6ZT0iMTUuNSIgZm9udC13ZWlnaHQ9ImJvbGQiIHRleHQtYW5jaG9yPSJtaWRkbGUiPmRiby5Ib3VzZWhvbGRzIChTdHJvbmcgRW50aXR5KTwvdGV4dD4KICA8dGV4dCB4PSIzNCIgeT0iMTY1IiBmaWxsPSIjMWQ0ZWQ4IiBmb250LXNpemU9IjEyLjUiIGZvbnQtd2VpZ2h0PSJib2xkIj5QSzwvdGV4dD4KICA8dGV4dCB4PSI2OCIgeT0iMTY1IiBmaWxsPSIjMGYxNzJhIiBmb250LXNpemU9IjEzIiBmb250LXdlaWdodD0iYm9sZCIgdGV4dC1kZWNvcmF0aW9uPSJ1bmRlcmxpbmUiPmhvdXNlaG9sZF9pZDwvdGV4dD4KICA8dGV4dCB4PSIxNzUiIHk9IjE2NSIgZmlsbD0iIzQ3NTU2OSIgZm9udC1zaXplPSIxMiI+VkFSQ0hBUigyMCkgTk9UIE5VTEw8L3RleHQ+CiAgPGxpbmUgeDE9IjIwIiB5MT0iMTc4IiB4Mj0iMzgwIiB5Mj0iMTc4IiBzdHJva2U9IiNlMmU4ZjAiIHN0cm9rZS13aWR0aD0iMS41Ii8+CiAgPHRleHQgeD0iNjgiIHk9IjIwNSIgZmlsbD0iIzBmMTcyYSIgZm9udC1zaXplPSIxMyI+c291cmNlX2ZpbGU8L3RleHQ+CiAgPHRleHQgeD0iMTc1IiB5PSIyMDUiIGZpbGw9IiM0NzU1NjkiIGZvbnQtc2l6ZT0iMTIiPlZBUkNIQVIoMTAwKSBOT1QgTlVMTDwvdGV4dD4KICA8dGV4dCB4PSI2OCIgeT0iMjM1IiBmaWxsPSIjMGYxNzJhIiBmb250LXNpemU9IjEzIj5kZXNjcmlwdGlvbjwvdGV4dD4KICA8dGV4dCB4PSIxNzUiIHk9IjIzNSIgZmlsbD0iIzQ3NTU2OSIgZm9udC1zaXplPSIxMiI+TlZBUkNIQVIoMjU1KSBOVUxMPC90ZXh0PgogIDx0ZXh0IHg9IjY4IiB5PSIyNjUiIGZpbGw9IiMwZjE3MmEiIGZvbnQtc2l6ZT0iMTMiPmNyZWF0ZWRfYXQ8L3RleHQ+CiAgPHRleHQgeD0iMTc1IiB5PSIyNjUiIGZpbGw9IiM0NzU1NjkiIGZvbnQtc2l6ZT0iMTIiPkRBVEVUSU1FMiBERUZBVUxUPC90ZXh0PgogIDxsaW5lIHgxPSIzODAiIHkxPSIyMDAiIHgyPSI0NTAiIHkyPSIyMDAiIHN0cm9rZT0iIzFlNDBhZiIgc3Ryb2tlLXdpZHRoPSIyLjUiIG1hcmtlci1zdGFydD0idXJsKCNvbmViYXIpIi8+CiAgPHBvbHlnb24gcG9pbnRzPSI1MDAsMTY4IDU2MCwyMDAgNTAwLDIzMiA0NDAsMjAwIiBmaWxsPSIjZGJlYWZlIiBzdHJva2U9IiMxZTQwYWYiIHN0cm9rZS13aWR0aD0iMi4yIi8+CiAgPHRleHQgeD0iNTAwIiB5PSIxOTciIGZpbGw9IiMxZTNhOGEiIGZvbnQtc2l6ZT0iMTIuNSIgZm9udC13ZWlnaHQ9ImJvbGQiIHRleHQtYW5jaG9yPSJtaWRkbGUiPmhhczwvdGV4dD4KICA8dGV4dCB4PSI1MDAiIHk9IjIxMyIgZmlsbD0iIzFlM2E4YSIgZm9udC1zaXplPSIxMS41IiBmb250LXdlaWdodD0iYm9sZCIgdGV4dC1hbmNob3I9Im1pZGRsZSI+KDEgOiBNKTwvdGV4dD4KICA8bGluZSB4MT0iNTYwIiB5MT0iMTk3IiB4Mj0iNjM1IiB5Mj0iMTk3IiBzdHJva2U9IiMxZTQwYWYiIHN0cm9rZS13aWR0aD0iMiIvPgogIDxsaW5lIHgxPSI1NjAiIHkxPSIyMDMiIHgyPSI2MzUiIHkyPSIyMDMiIHN0cm9rZT0iIzFlNDBhZiIgc3Ryb2tlLXdpZHRoPSIyIiBtYXJrZXItZW5kPSJ1cmwoI2Nyb3dmb290KSIvPgogIDx0ZXh0IHg9IjM5NiIgeT0iMTg1IiBmaWxsPSIjMWUzYThhIiBmb250LXNpemU9IjExLjUiIGZvbnQtd2VpZ2h0PSJib2xkIj4xIChQYXJ0aWFsKTwvdGV4dD4KICA8dGV4dCB4PSI1NjUiIHk9IjE4NSIgZmlsbD0iIzFlM2E4YSIgZm9udC1zaXplPSIxMS41IiBmb250LXdlaWdodD0iYm9sZCI+TSAoVG90YWwpPC90ZXh0PgogIDxyZWN0IHg9IjYzNSIgeT0iMTIiIHdpZHRoPSIzNDUiIGhlaWdodD0iNDA0IiByeD0iMTAiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzFlM2E4YSIgc3Ryb2tlLXdpZHRoPSIxLjgiLz4KICA8cmVjdCB4PSI2NDAiIHk9IjE3IiB3aWR0aD0iMzM1IiBoZWlnaHQ9IjM5NCIgcng9IjgiIGZpbGw9IiNmZmZmZmYiIHN0cm9rZT0iIzFlM2E4YSIgc3Ryb2tlLXdpZHRoPSIyLjIiLz4KICA8cmVjdCB4PSI2NDAiIHk9IjE3IiB3aWR0aD0iMzM1IiBoZWlnaHQ9IjQwIiByeD0iNiIgZmlsbD0iIzFlM2E4YSIvPgogIDx0ZXh0IHg9IjgwNyIgeT0iNDIiIGZpbGw9IiNmZmZmZmYiIGZvbnQtc2l6ZT0iMTQuNSIgZm9udC13ZWlnaHQ9ImJvbGQiIHRleHQtYW5jaG9yPSJtaWRkbGUiPmRiby5FbGVjdHJpY2l0eVJlYWRpbmdzIChXZWFrIEVudGl0eSk8L3RleHQ+CiAgPHRleHQgeD0iNjUyIiB5PSI4MCIgZmlsbD0iI2I5MWMxYyIgZm9udC1zaXplPSIxMiIgZm9udC13ZWlnaHQ9ImJvbGQiPlBLLCBGSzwvdGV4dD4KICA8dGV4dCB4PSI3MTAiIHk9IjgwIiBmaWxsPSIjMGYxNzJhIiBmb250LXNpemU9IjEzIiBmb250LXdlaWdodD0iYm9sZCIgdGV4dC1kZWNvcmF0aW9uPSJ1bmRlcmxpbmUiPmhvdXNlaG9sZF9pZDwvdGV4dD4KICA8dGV4dCB4PSI4MjIiIHk9IjgwIiBmaWxsPSIjNDc1NTY5IiBmb250LXNpemU9IjEyIj5WQVJDSEFSKDIwKSBOT1QgTlVMTDwvdGV4dD4KICA8dGV4dCB4PSI2NTIiIHk9IjEwNCIgZmlsbD0iIzFkNGVkOCIgZm9udC1zaXplPSIxMiIgZm9udC13ZWlnaHQ9ImJvbGQiPlBLPC90ZXh0PgogIDx0ZXh0IHg9IjcxMCIgeT0iMTA0IiBmaWxsPSIjMGYxNzJhIiBmb250LXNpemU9IjEzIiBmb250LXdlaWdodD0iYm9sZCIgdGV4dC1kZWNvcmF0aW9uPSJ1bmRlcmxpbmUiPnJlYWRpbmdfdGltZTwvdGV4dD4KICA8dGV4dCB4PSI4MjIiIHk9IjEwNCIgZmlsbD0iIzQ3NTU2OSIgZm9udC1zaXplPSIxMiI+REFURVRJTUUyKDApIE5PVCBOVUxMPC90ZXh0PgogIDxsaW5lIHgxPSI2NDAiIHkxPSIxMTYiIHgyPSI5NzUiIHkyPSIxMTYiIHN0cm9rZT0iI2NiZDVlMSIgc3Ryb2tlLXdpZHRoPSIxLjUiLz4KICA8dGV4dCB4PSI3MTAiIHk9IjEzOCIgZmlsbD0iIzBmMTcyYSIgZm9udC1zaXplPSIxMi41Ij5WIChWb2x0YWdlKTwvdGV4dD4KICA8dGV4dCB4PSI4NTUiIHk9IjEzOCIgZmlsbD0iIzQ3NTU2OSIgZm9udC1zaXplPSIxMiI+RkxPQVQgTlVMTDwvdGV4dD4KICA8dGV4dCB4PSI3MTAiIHk9IjE2MCIgZmlsbD0iIzBmMTcyYSIgZm9udC1zaXplPSIxMi41Ij5BIChDdXJyZW50KTwvdGV4dD4KICA8dGV4dCB4PSI4NTUiIHk9IjE2MCIgZmlsbD0iIzQ3NTU2OSIgZm9udC1zaXplPSIxMiI+RkxPQVQgTlVMTDwvdGV4dD4KICA8dGV4dCB4PSI3MTAiIHk9IjE4MiIgZmlsbD0iIzBmMTcyYSIgZm9udC1zaXplPSIxMi41Ij5QX2FnZyAoQWN0aXZlIFBvd2VyKTwvdGV4dD4KICA8dGV4dCB4PSI4NTUiIHk9IjE4MiIgZmlsbD0iIzQ3NTU2OSIgZm9udC1zaXplPSIxMiI+RkxPQVQgTlVMTDwvdGV4dD4KICA8dGV4dCB4PSI3MTAiIHk9IjIwNCIgZmlsbD0iIzBmMTcyYSIgZm9udC1zaXplPSIxMi41Ij5hY18xIChBQyBVbml0IDEpPC90ZXh0PgogIDx0ZXh0IHg9Ijg1NSIgeT0iMjA0IiBmaWxsPSIjNDc1NTY5IiBmb250LXNpemU9IjEyIj5GTE9BVCBOVUxMPC90ZXh0PgogIDx0ZXh0IHg9IjcxMCIgeT0iMjI2IiBmaWxsPSIjMGYxNzJhIiBmb250LXNpemU9IjEyLjUiPmFjXzIgKEFDIFVuaXQgMik8L3RleHQ+CiAgPHRleHQgeD0iODU1IiB5PSIyMjYiIGZpbGw9IiM0NzU1NjkiIGZvbnQtc2l6ZT0iMTIiPkZMT0FUIE5VTEw8L3RleHQ+CiAgPHRleHQgeD0iNzEwIiB5PSIyNDgiIGZpbGw9IiMwZjE3MmEiIGZvbnQtc2l6ZT0iMTIuNSI+Ym9pbGVyIChXYXRlciBIZWF0ZXIpPC90ZXh0PgogIDx0ZXh0IHg9Ijg1NSIgeT0iMjQ4IiBmaWxsPSIjNDc1NTY5IiBmb250LXNpemU9IjEyIj5GTE9BVCBOVUxMPC90ZXh0PgogIDx0ZXh0IHg9IjcxMCIgeT0iMjcwIiBmaWxsPSIjMGYxNzJhIiBmb250LXNpemU9IjEyLjUiPmZyaWRnZSAoUmVmcmlnZXJhdG9yKTwvdGV4dD4KICA8dGV4dCB4PSI4NTUiIHk9IjI3MCIgZmlsbD0iIzQ3NTU2OSIgZm9udC1zaXplPSIxMiI+RkxPQVQgTlVMTDwvdGV4dD4KICA8dGV4dCB4PSI3MTAiIHk9IjI5MiIgZmlsbD0iIzBmMTcyYSIgZm9udC1zaXplPSIxMi41Ij53YXNoaW5nX21hY2hpbmU8L3RleHQ+CiAgPHRleHQgeD0iODU1IiB5PSIyOTIiIGZpbGw9IiM0NzU1NjkiIGZvbnQtc2l6ZT0iMTIiPkZMT0FUIE5VTEw8L3RleHQ+CiAgPHRleHQgeD0iNzEwIiB5PSIzMTQiIGZpbGw9IiMwZjE3MmEiIGZvbnQtc2l6ZT0iMTIuNSI+aXNzdWVzPC90ZXh0PgogIDx0ZXh0IHg9Ijg1NSIgeT0iMzE0IiBmaWxsPSIjNDc1NTY5IiBmb250LXNpemU9IjEyIj5GTE9BVCBOVUxMPC90ZXh0PgogIDx0ZXh0IHg9IjcxMCIgeT0iMzM2IiBmaWxsPSIjMGYxNzJhIiBmb250LXNpemU9IjEyLjUiPmludGVybmFsX3RlbXBlcmF0dXJlPC90ZXh0PgogIDx0ZXh0IHg9Ijg1NSIgeT0iMzM2IiBmaWxsPSIjNDc1NTY5IiBmb250LXNpemU9IjEyIj5GTE9BVCBOVUxMPC90ZXh0PgogIDx0ZXh0IHg9IjcxMCIgeT0iMzU4IiBmaWxsPSIjMGYxNzJhIiBmb250LXNpemU9IjEyLjUiPmludGVybmFsX2h1bWlkaXR5PC90ZXh0PgogIDx0ZXh0IHg9Ijg1NSIgeT0iMzU4IiBmaWxsPSIjNDc1NTY5IiBmb250LXNpemU9IjEyIj5GTE9BVCBOVUxMPC90ZXh0PgogIDx0ZXh0IHg9IjcxMCIgeT0iMzgwIiBmaWxsPSIjMGYxNzJhIiBmb250LXNpemU9IjEyLjUiPmV4dGVybmFsX3RlbXBlcmF0dXJlPC90ZXh0PgogIDx0ZXh0IHg9Ijg1NSIgeT0iMzgwIiBmaWxsPSIjNDc1NTY5IiBmb250LXNpemU9IjEyIj5GTE9BVCBOVUxMPC90ZXh0PgogIDx0ZXh0IHg9IjcxMCIgeT0iNDAwIiBmaWxsPSIjMGYxNzJhIiBmb250LXNpemU9IjEyLjUiPmV4dGVybmFsX2h1bWlkaXR5PC90ZXh0PgogIDx0ZXh0IHg9Ijg1NSIgeT0iNDAwIiBmaWxsPSIjNDc1NTY5IiBmb250LXNpemU9IjEyIj5GTE9BVCBOVUxMPC90ZXh0Pgo8L3N2Zz4=)
 
 ---
 
-## 2. Table Definitions & Data Dictionary
+### 1.2 Relational Schema Mapping
+Shows how the two entities map into SQL tables. The **solid underline** marks the Primary Key (`PK`), and the **red arrow** shows the Foreign Key (`FK`) linking `ElectricityReadings.household_id` to `Households.household_id`.
 
-### A. Parent Table: `dbo.Households`
-> Stores metadata for each monitored residence (3 records total).
+![Relational Schema Mapping](data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMTE0MCIgaGVpZ2h0PSIyMjUiIHZpZXdCb3g9IjAgMCAxMTQwIDIyNSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIiBzdHlsZT0iYmFja2dyb3VuZDojZmZmZmZmOyBmb250LWZhbWlseTonU2Vnb2UgVUknLCBBcmlhbCwgc2Fucy1zZXJpZjsiPgogIDxkZWZzPgogICAgPG1hcmtlciBpZD0iYXJyb3ciIG1hcmtlcldpZHRoPSIxMCIgbWFya2VySGVpZ2h0PSIxMCIgcmVmWD0iOCIgcmVmWT0iNSIgb3JpZW50PSJhdXRvIj4KICAgICAgPHBhdGggZD0iTSAwLDEgTCA5LDUgTCAwLDkgeiIgZmlsbD0iI2RjMjYyNiIvPgogICAgPC9tYXJrZXI+CiAgPC9kZWZzPgogIDx0ZXh0IHg9IjIwIiB5PSIyNSIgZmlsbD0iIzFlM2E4YSIgZm9udC1zaXplPSIxNCIgZm9udC13ZWlnaHQ9ImJvbGQiPjEuIGRiby5Ib3VzZWhvbGRzPC90ZXh0PgogIDxyZWN0IHg9IjIwIiB5PSIzNSIgd2lkdGg9IjE2MCIgaGVpZ2h0PSIzOCIgZmlsbD0iI2RiZWFmZSIgc3Ryb2tlPSIjMWUzYThhIiBzdHJva2Utd2lkdGg9IjIiLz4KICA8dGV4dCB4PSIxMDAiIHk9IjU5IiBmaWxsPSIjMWUzYThhIiBmb250LXNpemU9IjEyLjUiIGZvbnQtd2VpZ2h0PSJib2xkIiB0ZXh0LWRlY29yYXRpb249InVuZGVybGluZSIgdGV4dC1hbmNob3I9Im1pZGRsZSI+aG91c2Vob2xkX2lkIChQSyk8L3RleHQ+CiAgPHJlY3QgeD0iMTgwIiB5PSIzNSIgd2lkdGg9IjE0MCIgaGVpZ2h0PSIzOCIgZmlsbD0iI2ZmZmZmZiIgc3Ryb2tlPSIjMWUzYThhIiBzdHJva2Utd2lkdGg9IjEuNSIvPgogIDx0ZXh0IHg9IjI1MCIgeT0iNTkiIGZpbGw9IiMwZjE3MmEiIGZvbnQtc2l6ZT0iMTIuNSIgdGV4dC1hbmNob3I9Im1pZGRsZSI+c291cmNlX2ZpbGU8L3RleHQ+CiAgPHJlY3QgeD0iMzIwIiB5PSIzNSIgd2lkdGg9IjE0MCIgaGVpZ2h0PSIzOCIgZmlsbD0iI2ZmZmZmZiIgc3Ryb2tlPSIjMWUzYThhIiBzdHJva2Utd2lkdGg9IjEuNSIvPgogIDx0ZXh0IHg9IjM5MCIgeT0iNTkiIGZpbGw9IiMwZjE3MmEiIGZvbnQtc2l6ZT0iMTIuNSIgdGV4dC1hbmNob3I9Im1pZGRsZSI+ZGVzY3JpcHRpb248L3RleHQ+CiAgPHJlY3QgeD0iNDYwIiB5PSIzNSIgd2lkdGg9IjE0MCIgaGVpZ2h0PSIzOCIgZmlsbD0iI2ZmZmZmZiIgc3Ryb2tlPSIjMWUzYThhIiBzdHJva2Utd2lkdGg9IjEuNSIvPgogIDx0ZXh0IHg9IjUzMCIgeT0iNTkiIGZpbGw9IiMwZjE3MmEiIGZvbnQtc2l6ZT0iMTIuNSIgdGV4dC1hbmNob3I9Im1pZGRsZSI+Y3JlYXRlZF9hdDwvdGV4dD4KICA8dGV4dCB4PSIyMCIgeT0iMTI1IiBmaWxsPSIjMWUzYThhIiBmb250LXNpemU9IjE0IiBmb250LXdlaWdodD0iYm9sZCI+Mi4gZGJvLkVsZWN0cmljaXR5UmVhZGluZ3M8L3RleHQ+CiAgPHJlY3QgeD0iMjAiIHk9IjEzNSIgd2lkdGg9IjEyMCIgaGVpZ2h0PSI0MiIgZmlsbD0iI2ZlZTJlMiIgc3Ryb2tlPSIjMWUzYThhIiBzdHJva2Utd2lkdGg9IjIiLz4KICA8dGV4dCB4PSI4MCIgeT0iMTYwIiBmaWxsPSIjOTkxYjFiIiBmb250LXNpemU9IjExIiBmb250LXdlaWdodD0iYm9sZCIgdGV4dC1kZWNvcmF0aW9uPSJ1bmRlcmxpbmUiIHRleHQtYW5jaG9yPSJtaWRkbGUiPmhvdXNlaG9sZF9pZCAoUEssRkspPC90ZXh0PgogIDxyZWN0IHg9IjE0MCIgeT0iMTM1IiB3aWR0aD0iMTEwIiBoZWlnaHQ9IjQyIiBmaWxsPSIjZGJlYWZlIiBzdHJva2U9IiMxZTNhOGEiIHN0cm9rZS13aWR0aD0iMiIvPgogIDx0ZXh0IHg9IjE5NSIgeT0iMTYwIiBmaWxsPSIjMWUzYThhIiBmb250LXNpemU9IjExIiBmb250LXdlaWdodD0iYm9sZCIgdGV4dC1kZWNvcmF0aW9uPSJ1bmRlcmxpbmUiIHRleHQtYW5jaG9yPSJtaWRkbGUiPnJlYWRpbmdfdGltZSAoUEspPC90ZXh0PgogIDxyZWN0IHg9IjI1MCIgeT0iMTM1IiB3aWR0aD0iMzIiIGhlaWdodD0iNDIiIGZpbGw9IiNmZmZmZmYiIHN0cm9rZT0iIzFlM2E4YSIgc3Ryb2tlLXdpZHRoPSIxLjUiLz4KICA8dGV4dCB4PSIyNjYiIHk9IjE2MCIgZmlsbD0iIzBmMTcyYSIgZm9udC1zaXplPSIxMSIgdGV4dC1hbmNob3I9Im1pZGRsZSI+VjwvdGV4dD4KICA8cmVjdCB4PSIyODIiIHk9IjEzNSIgd2lkdGg9IjMyIiBoZWlnaHQ9IjQyIiBmaWxsPSIjZmZmZmZmIiBzdHJva2U9IiMxZTNhOGEiIHN0cm9rZS13aWR0aD0iMS41Ii8+CiAgPHRleHQgeD0iMjk4IiB5PSIxNjAiIGZpbGw9IiMwZjE3MmEiIGZvbnQtc2l6ZT0iMTEiIHRleHQtYW5jaG9yPSJtaWRkbGUiPkE8L3RleHQ+CiAgPHJlY3QgeD0iMzE0IiB5PSIxMzUiIHdpZHRoPSI0NiIgaGVpZ2h0PSI0MiIgZmlsbD0iI2ZmZmZmZiIgc3Ryb2tlPSIjMWUzYThhIiBzdHJva2Utd2lkdGg9IjEuNSIvPgogIDx0ZXh0IHg9IjMzNyIgeT0iMTYwIiBmaWxsPSIjMGYxNzJhIiBmb250LXNpemU9IjExIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIj5QX2FnZzwvdGV4dD4KICA8cmVjdCB4PSIzNjAiIHk9IjEzNSIgd2lkdGg9IjQyIiBoZWlnaHQ9IjQyIiBmaWxsPSIjZmZmZmZmIiBzdHJva2U9IiMxZTNhOGEiIHN0cm9rZS13aWR0aD0iMS41Ii8+CiAgPHRleHQgeD0iMzgxIiB5PSIxNjAiIGZpbGw9IiMwZjE3MmEiIGZvbnQtc2l6ZT0iMTEiIHRleHQtYW5jaG9yPSJtaWRkbGUiPmFjXzE8L3RleHQ+CiAgPHJlY3QgeD0iNDAyIiB5PSIxMzUiIHdpZHRoPSI0MiIgaGVpZ2h0PSI0MiIgZmlsbD0iI2ZmZmZmZiIgc3Ryb2tlPSIjMWUzYThhIiBzdHJva2Utd2lkdGg9IjEuNSIvPgogIDx0ZXh0IHg9IjQyMyIgeT0iMTYwIiBmaWxsPSIjMGYxNzJhIiBmb250LXNpemU9IjExIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIj5hY18yPC90ZXh0PgogIDxyZWN0IHg9IjQ0NCIgeT0iMTM1IiB3aWR0aD0iNDYiIGhlaWdodD0iNDIiIGZpbGw9IiNmZmZmZmYiIHN0cm9rZT0iIzFlM2E4YSIgc3Ryb2tlLXdpZHRoPSIxLjUiLz4KICA8dGV4dCB4PSI0NjciIHk9IjE2MCIgZmlsbD0iIzBmMTcyYSIgZm9udC1zaXplPSIxMSIgdGV4dC1hbmNob3I9Im1pZGRsZSI+Ym9pbGVyPC90ZXh0PgogIDxyZWN0IHg9IjQ5MCIgeT0iMTM1IiB3aWR0aD0iNDYiIGhlaWdodD0iNDIiIGZpbGw9IiNmZmZmZmYiIHN0cm9rZT0iIzFlM2E4YSIgc3Ryb2tlLXdpZHRoPSIxLjUiLz4KICA8dGV4dCB4PSI1MTMiIHk9IjE2MCIgZmlsbD0iIzBmMTcyYSIgZm9udC1zaXplPSIxMSIgdGV4dC1hbmNob3I9Im1pZGRsZSI+ZnJpZGdlPC90ZXh0PgogIDxyZWN0IHg9IjUzNiIgeT0iMTM1IiB3aWR0aD0iOTYiIGhlaWdodD0iNDIiIGZpbGw9IiNmZmZmZmYiIHN0cm9rZT0iIzFlM2E4YSIgc3Ryb2tlLXdpZHRoPSIxLjUiLz4KICA8dGV4dCB4PSI1ODQiIHk9IjE2MCIgZmlsbD0iIzBmMTcyYSIgZm9udC1zaXplPSIxMC41IiB0ZXh0LWFuY2hvcj0ibWlkZGxlIj53YXNoaW5nX21hY2hpbmU8L3RleHQ+CiAgPHJlY3QgeD0iNjMyIiB5PSIxMzUiIHdpZHRoPSI0NiIgaGVpZ2h0PSI0MiIgZmlsbD0iI2ZmZmZmZiIgc3Ryb2tlPSIjMWUzYThhIiBzdHJva2Utd2lkdGg9IjEuNSIvPgogIDx0ZXh0IHg9IjY1NSIgeT0iMTYwIiBmaWxsPSIjMGYxNzJhIiBmb250LXNpemU9IjExIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIj5pc3N1ZXM8L3RleHQ+CiAgPHJlY3QgeD0iNjc4IiB5PSIxMzUiIHdpZHRoPSIxMTQiIGhlaWdodD0iNDIiIGZpbGw9IiNmZmZmZmYiIHN0cm9rZT0iIzFlM2E4YSIgc3Ryb2tlLXdpZHRoPSIxLjUiLz4KICA8dGV4dCB4PSI3MzUiIHk9IjE2MCIgZmlsbD0iIzBmMTcyYSIgZm9udC1zaXplPSIxMCIgdGV4dC1hbmNob3I9Im1pZGRsZSI+aW50ZXJuYWxfdGVtcGVyYXR1cmU8L3RleHQ+CiAgPHJlY3QgeD0iNzkyIiB5PSIxMzUiIHdpZHRoPSIxMDAiIGhlaWdodD0iNDIiIGZpbGw9IiNmZmZmZmYiIHN0cm9rZT0iIzFlM2E4YSIgc3Ryb2tlLXdpZHRoPSIxLjUiLz4KICA8dGV4dCB4PSI4NDIiIHk9IjE2MCIgZmlsbD0iIzBmMTcyYSIgZm9udC1zaXplPSIxMCIgdGV4dC1hbmNob3I9Im1pZGRsZSI+aW50ZXJuYWxfaHVtaWRpdHk8L3RleHQ+CiAgPHJlY3QgeD0iODkyIiB5PSIxMzUiIHdpZHRoPSIxMTgiIGhlaWdodD0iNDIiIGZpbGw9IiNmZmZmZmYiIHN0cm9rZT0iIzFlM2E4YSIgc3Ryb2tlLXdpZHRoPSIxLjUiLz4KICA8dGV4dCB4PSI5NTEiIHk9IjE2MCIgZmlsbD0iIzBmMTcyYSIgZm9udC1zaXplPSIxMCIgdGV4dC1hbmNob3I9Im1pZGRsZSI+ZXh0ZXJuYWxfdGVtcGVyYXR1cmU8L3RleHQ+CiAgPHJlY3QgeD0iMTAxMCIgeT0iMTM1IiB3aWR0aD0iMTA1IiBoZWlnaHQ9IjQyIiBmaWxsPSIjZmZmZmZmIiBzdHJva2U9IiMxZTNhOGEiIHN0cm9rZS13aWR0aD0iMS41Ii8+CiAgPHRleHQgeD0iMTA2MiIgeT0iMTYwIiBmaWxsPSIjMGYxNzJhIiBmb250LXNpemU9IjEwIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIj5leHRlcm5hbF9odW1pZGl0eTwvdGV4dD4KICA8cGF0aCBkPSJNIDgwLDE3NyBMIDgwLDIwNCBMIDEwLDIwNCBMIDEwLDU0IEwgMjAsNTQiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2RjMjYyNiIgc3Ryb2tlLXdpZHRoPSIyLjIiIG1hcmtlci1lbmQ9InVybCgjYXJyb3cpIi8+CiAgPHRleHQgeD0iMTA1IiB5PSIyMDAiIGZpbGw9IiNkYzI2MjYiIGZvbnQtc2l6ZT0iMTEuNSIgZm9udC13ZWlnaHQ9ImJvbGQiPkZLIChFbGVjdHJpY2l0eVJlYWRpbmdzLmhvdXNlaG9sZF9pZCkg4pSA4pSA4pa6IFBLIChIb3VzZWhvbGRzLmhvdXNlaG9sZF9pZCk8L3RleHQ+Cjwvc3ZnPg==)
 
-| Column Name | Data Type | Constraint | Description |
+---
+
+### 1.3 Use Case Diagram
+Shows the 3 roles interacting with the database:
+- **Data Engineer:** Creates the tables (`UC1`), loads the cleaned CSV data (`UC2`), and runs quality checks (`UC3`).
+- **BI & Dashboard Analyst:** Reads household KPIs and consumption insights (`UC4`).
+- **Machine Learning Engineer:** Reads historical lag features (`15m`, `1h`, `24h`) for load forecasting (`UC5`).
+
+![Use Case Diagram](data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iOTQwIiBoZWlnaHQ9IjM4MCIgdmlld0JveD0iMCAwIDk0MCAzODAiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyIgc3R5bGU9ImJhY2tncm91bmQ6I2ZmZmZmZjsgZm9udC1mYW1pbHk6J1NlZ29lIFVJJywgQXJpYWwsIHNhbnMtc2VyaWY7Ij4KICA8cmVjdCB4PSIyMjUiIHk9IjE1IiB3aWR0aD0iNDkwIiBoZWlnaHQ9IjM1MCIgcng9IjEwIiBmaWxsPSIjZjhmYWZjIiBzdHJva2U9IiMxZTNhOGEiIHN0cm9rZS13aWR0aD0iMi41Ii8+CiAgPHRleHQgeD0iNDcwIiB5PSI0MiIgZmlsbD0iIzFlM2E4YSIgZm9udC1zaXplPSIxNS41IiBmb250LXdlaWdodD0iYm9sZCIgdGV4dC1hbmNob3I9Im1pZGRsZSI+U3lzdGVtOiBTbWFydCBFbmVyZ3kgU1FMIFNlcnZlciBEYXRhYmFzZSAoRWxlY3RyaWNpdHlEQik8L3RleHQ+CiAgPGNpcmNsZSBjeD0iODAiIGN5PSI5NSIgcj0iMTUiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzFlM2E4YSIgc3Ryb2tlLXdpZHRoPSIyLjUiLz4KICA8bGluZSB4MT0iODAiIHkxPSIxMTAiIHgyPSI4MCIgeTI9IjE1MiIgc3Ryb2tlPSIjMWUzYThhIiBzdHJva2Utd2lkdGg9IjIuNSIvPgogIDxsaW5lIHgxPSI1NiIgeTE9IjEyNSIgeDI9IjEwNCIgeTI9IjEyNSIgc3Ryb2tlPSIjMWUzYThhIiBzdHJva2Utd2lkdGg9IjIuNSIvPgogIDxsaW5lIHgxPSI4MCIgeTE9IjE1MiIgeDI9IjYwIiB5Mj0iMTgwIiBzdHJva2U9IiMxZTNhOGEiIHN0cm9rZS13aWR0aD0iMi41Ii8+CiAgPGxpbmUgeDE9IjgwIiB5MT0iMTUyIiB4Mj0iMTAwIiB5Mj0iMTgwIiBzdHJva2U9IiMxZTNhOGEiIHN0cm9rZS13aWR0aD0iMi41Ii8+CiAgPHRleHQgeD0iODAiIHk9IjIwMCIgZmlsbD0iIzBmMTcyYSIgZm9udC1zaXplPSIxMi41IiBmb250LXdlaWdodD0iYm9sZCIgdGV4dC1hbmNob3I9Im1pZGRsZSI+RGF0YSBFbmdpbmVlcjwvdGV4dD4KICA8dGV4dCB4PSI4MCIgeT0iMjE2IiBmaWxsPSIjNDc1NTY5IiBmb250LXNpemU9IjEyIiBmb250LXdlaWdodD0iYm9sZCIgdGV4dC1hbmNob3I9Im1pZGRsZSI+KFB5dGhvbiBFVEwgJmFtcDsgU1FMKTwvdGV4dD4KICA8Y2lyY2xlIGN4PSI4NjAiIGN5PSI4NSIgcj0iMTUiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzA0Nzg1NyIgc3Ryb2tlLXdpZHRoPSIyLjUiLz4KICA8bGluZSB4MT0iODYwIiB5MT0iMTAwIiB4Mj0iODYwIiB5Mj0iMTQyIiBzdHJva2U9IiMwNDc4NTciIHN0cm9rZS13aWR0aD0iMi41Ii8+CiAgPGxpbmUgeDE9IjgzNiIgeTE9IjExNSIgeDI9Ijg4NCIgeTI9IjExNSIgc3Ryb2tlPSIjMDQ3ODU3IiBzdHJva2Utd2lkdGg9IjIuNSIvPgogIDxsaW5lIHgxPSI4NjAiIHkxPSIxNDIiIHgyPSI4NDAiIHkyPSIxNzAiIHN0cm9rZT0iIzA0Nzg1NyIgc3Ryb2tlLXdpZHRoPSIyLjUiLz4KICA8bGluZSB4MT0iODYwIiB5MT0iMTQyIiB4Mj0iODgwIiB5Mj0iMTcwIiBzdHJva2U9IiMwNDc4NTciIHN0cm9rZS13aWR0aD0iMi41Ii8+CiAgPHRleHQgeD0iODYwIiB5PSIxOTAiIGZpbGw9IiMwZjE3MmEiIGZvbnQtc2l6ZT0iMTIuNSIgZm9udC13ZWlnaHQ9ImJvbGQiIHRleHQtYW5jaG9yPSJtaWRkbGUiPkJJICZhbXA7IERhc2hib2FyZDwvdGV4dD4KICA8dGV4dCB4PSI4NjAiIHk9IjIwNiIgZmlsbD0iIzA0Nzg1NyIgZm9udC1zaXplPSIxMiIgZm9udC13ZWlnaHQ9ImJvbGQiIHRleHQtYW5jaG9yPSJtaWRkbGUiPkFuYWx5c3Q8L3RleHQ+CiAgPGNpcmNsZSBjeD0iODYwIiBjeT0iMjU1IiByPSIxNSIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjN2MzYWVkIiBzdHJva2Utd2lkdGg9IjIuNSIvPgogIDxsaW5lIHgxPSI4NjAiIHkxPSIyNzAiIHgyPSI4NjAiIHkyPSIzMTIiIHN0cm9rZT0iIzdjM2FlZCIgc3Ryb2tlLXdpZHRoPSIyLjUiLz4KICA8bGluZSB4MT0iODM2IiB5MT0iMjg1IiB4Mj0iODg0IiB5Mj0iMjg1IiBzdHJva2U9IiM3YzNhZWQiIHN0cm9rZS13aWR0aD0iMi41Ii8+CiAgPGxpbmUgeDE9Ijg2MCIgeTE9IjMxMiIgeDI9Ijg0MCIgeTI9IjM0MCIgc3Ryb2tlPSIjN2MzYWVkIiBzdHJva2Utd2lkdGg9IjIuNSIvPgogIDxsaW5lIHgxPSI4NjAiIHkxPSIzMTIiIHgyPSI4ODAiIHkyPSIzNDAiIHN0cm9rZT0iIzdjM2FlZCIgc3Ryb2tlLXdpZHRoPSIyLjUiLz4KICA8dGV4dCB4PSI4NjAiIHk9IjM1NyIgZmlsbD0iIzBmMTcyYSIgZm9udC1zaXplPSIxMi41IiBmb250LXdlaWdodD0iYm9sZCIgdGV4dC1hbmNob3I9Im1pZGRsZSI+TWFjaGluZSBMZWFybmluZzwvdGV4dD4KICA8dGV4dCB4PSI4NjAiIHk9IjM3MiIgZmlsbD0iIzdjM2FlZCIgZm9udC1zaXplPSIxMiIgZm9udC13ZWlnaHQ9ImJvbGQiIHRleHQtYW5jaG9yPSJtaWRkbGUiPkVuZ2luZWVyPC90ZXh0PgogIDxlbGxpcHNlIGN4PSI0NzAiIGN5PSI4MiIgcng9IjE4MCIgcnk9IjI0IiBmaWxsPSIjZGJlYWZlIiBzdHJva2U9IiMxZTQwYWYiIHN0cm9rZS13aWR0aD0iMiIvPgogIDx0ZXh0IHg9IjQ3MCIgeT0iODciIGZpbGw9IiMxZTNhOGEiIGZvbnQtc2l6ZT0iMTIuNSIgZm9udC13ZWlnaHQ9ImJvbGQiIHRleHQtYW5jaG9yPSJtaWRkbGUiPlVDMTogQ3JlYXRlIFJlbGF0aW9uYWwgU2NoZW1hLCBLZXlzICZhbXA7IEluZGV4PC90ZXh0PgogIDxlbGxpcHNlIGN4PSI0NzAiIGN5PSIxNDIiIHJ4PSIxODUiIHJ5PSIyNCIgZmlsbD0iI2RiZWFmZSIgc3Ryb2tlPSIjMWU0MGFmIiBzdHJva2Utd2lkdGg9IjIiLz4KICA8dGV4dCB4PSI0NzAiIHk9IjE0NyIgZmlsbD0iIzFlM2E4YSIgZm9udC1zaXplPSIxMi41IiBmb250LXdlaWdodD0iYm9sZCIgdGV4dC1hbmNob3I9Im1pZGRsZSI+VUMyOiBVbmlmeSBDb2x1bW5zICZhbXA7IExvYWQgMTE5LDM3NSBSZWFkaW5nczwvdGV4dD4KICA8ZWxsaXBzZSBjeD0iNDcwIiBjeT0iMjAyIiByeD0iMTg1IiByeT0iMjQiIGZpbGw9IiNkYmVhZmUiIHN0cm9rZT0iIzFlNDBhZiIgc3Ryb2tlLXdpZHRoPSIyIi8+CiAgPHRleHQgeD0iNDcwIiB5PSIyMDciIGZpbGw9IiMxZTNhOGEiIGZvbnQtc2l6ZT0iMTIuNSIgZm9udC13ZWlnaHQ9ImJvbGQiIHRleHQtYW5jaG9yPSJtaWRkbGUiPlVDMzogUnVuIFByZS9Qb3N0LUxvYWQgRGF0YSBRdWFsaXR5IENoZWNrczwvdGV4dD4KICA8ZWxsaXBzZSBjeD0iNDcwIiBjeT0iMjY0IiByeD0iMTkwIiByeT0iMjUiIGZpbGw9IiNkMWZhZTUiIHN0cm9rZT0iIzA0Nzg1NyIgc3Ryb2tlLXdpZHRoPSIyIi8+CiAgPHRleHQgeD0iNDcwIiB5PSIyNjkiIGZpbGw9IiMwNjVmNDYiIGZvbnQtc2l6ZT0iMTIuNSIgZm9udC13ZWlnaHQ9ImJvbGQiIHRleHQtYW5jaG9yPSJtaWRkbGUiPlVDNDogUXVlcnkgSG91c2Vob2xkIEtQSXMgJmFtcDsgQnVzaW5lc3MgSW5zaWdodHM8L3RleHQ+CiAgPGVsbGlwc2UgY3g9IjQ3MCIgY3k9IjMyNiIgcng9IjE5OCIgcnk9IjI1IiBmaWxsPSIjZWRlOWZlIiBzdHJva2U9IiM3YzNhZWQiIHN0cm9rZS13aWR0aD0iMiIvPgogIDx0ZXh0IHg9IjQ3MCIgeT0iMzMxIiBmaWxsPSIjNWIyMWI2IiBmb250LXNpemU9IjEyIiBmb250LXdlaWdodD0iYm9sZCIgdGV4dC1hbmNob3I9Im1pZGRsZSI+VUM1OiBFeHRyYWN0IFRpbWUtU2VyaWVzIExhZyBGZWF0dXJlcyBmb3IgTG9hZCBGb3JlY2FzdGluZzwvdGV4dD4KICA8bGluZSB4MT0iMTEwIiB5MT0iMTI1IiB4Mj0iMjkwIiB5Mj0iODIiIHN0cm9rZT0iIzFlNDBhZiIgc3Ryb2tlLXdpZHRoPSIyIi8+CiAgPGxpbmUgeDE9IjExMCIgeTE9IjEzNSIgeDI9IjI4NSIgeTI9IjE0MiIgc3Ryb2tlPSIjMWU0MGFmIiBzdHJva2Utd2lkdGg9IjIiLz4KICA8bGluZSB4MT0iMTEwIiB5MT0iMTQ1IiB4Mj0iMjg1IiB5Mj0iMjAyIiBzdHJva2U9IiMxZTQwYWYiIHN0cm9rZS13aWR0aD0iMiIvPgogIDxsaW5lIHgxPSI4MzAiIHkxPSIxMjUiIHgyPSI2NjAiIHkyPSIyNjIiIHN0cm9rZT0iIzA0Nzg1NyIgc3Ryb2tlLXdpZHRoPSIyIi8+CiAgPGxpbmUgeDE9IjgzMCIgeTE9IjI5MCIgeDI9IjY2MCIgeTI9IjMyNiIgc3Ryb2tlPSIjN2MzYWVkIiBzdHJva2Utd2lkdGg9IjIiLz4KPC9zdmc+)
+
+---
+
+## 2. Data Dictionary
+Defines the columns, data types, and keys for both tables in `ElectricityDB`.
+
+### A. `dbo.Households` (Parent Table — 3 Rows)
+| Column | Type | Constraint | Description |
 |---|---|---|---|
-| `household_id` | `VARCHAR(20)` | **PRIMARY KEY** | Unique residence identifier (`House_01`, `House_03`, `House_04`) |
-| `source_file` | `VARCHAR(100)` | `NOT NULL` | Source CSV file name (`House_01_cleaned.csv`, etc.) |
-| `description` | `NVARCHAR(255)` | `NULL` | Household description |
-| `created_at` | `DATETIME2` | `DEFAULT SYSDATETIME()` | Record creation timestamp |
+| `household_id` | `VARCHAR(20)` | **PK** | Unique house ID (`House_01`, `House_03`, `House_04`) |
+| `source_file` | `VARCHAR(100)` | `NOT NULL` | Source CSV file name |
+| `description` | `NVARCHAR(255)` | `NULL` | Short household description |
+| `created_at` | `DATETIME2` | `DEFAULT SYSDATETIME()` | Record creation time |
 
----
-
-### B. Child Table: `dbo.ElectricityReadings`
-> Stores 15-minute interval smart meter readings (**119,375 records** across three households spanning July 2022 – September 2023).
-
-| Column Name | Data Type | Constraint | Description |
+### B. `dbo.ElectricityReadings` (Child Table — 119,375 Rows)
+| Column | Type | Constraint | Description |
 |---|---|---|---|
-| `household_id` | `VARCHAR(20)` | **PK**, **FK** → `Households` | Foreign key referencing `dbo.Households(household_id)` |
-| `reading_time` | `DATETIME2(0)` | **PK**, `NOT NULL` | Timestamp of the 15-minute reading (Composite PK with `household_id`) |
-| `V` | `FLOAT` | `NULL` | Grid voltage in Volts (~230V standard) |
-| `A` | `FLOAT` | `NULL` | Current load in Amperes |
-| `P_agg` | `FLOAT` | `NULL` | Total active aggregate power (Watts) |
-| `ac_1` | `FLOAT` | `NULL` | Air Conditioner Unit 1 power (Watts) |
-| `ac_2` | `FLOAT` | `NULL` | Air Conditioner Unit 2 power (Watts) |
-| `boiler` | `FLOAT` | `NULL` | Water boiler / heater power (Watts) |
-| `fridge` | `FLOAT` | `NULL` | Refrigerator power (Watts) |
-| `washing_machine` | `FLOAT` | `NULL` | Washing machine power (Watts) |
-| `issues` | `FLOAT` | `NULL` | Dataset-provided indicator field (retained from raw source CSV) |
-| `internal_temperature` | `FLOAT` | `NULL` | Indoor ambient temperature (°C) |
-| `internal_humidity` | `FLOAT` | `NULL` | Indoor relative humidity (%) |
-| `external_temperature` | `FLOAT` | `NULL` | Outdoor ambient temperature (°C) — unified from source columns |
-| `external_humidity` | `FLOAT` | `NULL` | Outdoor relative humidity (%) |
+| `household_id` | `VARCHAR(20)` | **PK, FK** | Links each reading to `dbo.Households` |
+| `reading_time` | `DATETIME2(0)` | **PK**, `NOT NULL` | Timestamp of the 15-minute reading |
+| `V`, `A`, `P_agg` | `FLOAT` | `NULL` | Voltage (V), Current (A), and Total Active Power (Watts) |
+| `ac_1`, `ac_2`, `boiler`, `fridge`, `washing_machine` | `FLOAT` | `NULL` | Power consumption of each appliance (Watts) |
+| `internal_temperature`, `internal_humidity` | `FLOAT` | `NULL` | Indoor temperature (°C) and humidity (%) |
+| `external_temperature`, `external_humidity` | `FLOAT` | `NULL` | Outdoor temperature (°C) and humidity (%) |
+| `issues` | `FLOAT` | `NULL` | Quality indicator column from the source dataset |
 
 ---
 
-## 3. Constraints & Indexes
+## 3. Constraints & Indexes (`01_create_database.sql`)
+Ensures data integrity and fast time-series queries without dropping existing data on re-runs.
 
-| Object | Type | Definition & Justification |
+| Object | Type | Simple Explanation |
 |---|---|---|
-| `PK_Households` | **Clustered Primary Key** | On `dbo.Households(household_id)` — uniquely identifies each household. |
-| `PK_ElectricityReadings` | **Composite Primary Key (Clustered)** | On `dbo.ElectricityReadings(household_id, reading_time)` — physically prevents duplicate readings per house and serves as the Clustered Index for household-ordered time-series scans. |
-| `FK_Readings_Households` | **Foreign Key** | Enforces referential integrity between `ElectricityReadings.household_id` and `Households.household_id`. |
-| `IX_Readings_Time` | **Non-Clustered Index** | Explicitly created via `CREATE NONCLUSTERED INDEX` on `dbo.ElectricityReadings(reading_time)` to accelerate cross-household time-range queries. (A redundant index on `(household_id, reading_time)` was intentionally omitted since `PK_ElectricityReadings` already indexes that exact key order). |
-| **Idempotent Creation** | **Safety Check** | `01_create_database.sql` checks `IF OBJECT_ID(...) IS NULL` before creating tables so re-running the script does not accidentally drop existing tables or data. |
+| `PK_Households` | Primary Key | Prevents duplicate household IDs. |
+| `PK_ElectricityReadings` | Composite PK | Combines `(household_id, reading_time)` so the same house cannot have two readings at the same time. |
+| `FK_Readings_Households` | Foreign Key | Ensures readings are only inserted for valid registered houses. |
+| `IX_Readings_Time` | Non-Clustered Index | Speeds up filtering and grouping by `reading_time`. |
 
 ---
 
-## 4. Data Transformation & Loading Pipeline
+## 4. Python ETL Pipeline (`load_data.py` & `run_sql.py`)
+Loads the 3 cleaned CSV files into SQL Server in **4 simple steps**:
 
-### 4.1 Source Files & Record Counts
-
-| Source File | `household_id` | Records |
+| Step | Function | What It Does |
 |---|---|---|
-| `House_01_cleaned.csv` | `House_01` | 42,432 |
-| `House_03_cleaned.csv` | `House_03` | 42,861 |
-| `House_04_cleaned.csv` | `House_04` | 34,082 |
-| **Total Unified Dataset** | **3 Households** | **119,375** |
-
-### 4.2 Data Transformations (`load_data.py`)
-1. **Path Resolution (`resolve_data_dir`):** Automatically locates the CSV files in `<project_root>/data`, `<project_root>/data/processed`, or the script directory.
-2. **Adding `household_id`:** Tags each DataFrame with its corresponding `household_id` (`House_01`, `House_03`, `House_04`) prior to concatenation.
-3. **Column Name Unification (Schema Drift Fix):** `House_01_cleaned.csv` contained a misspelled column `external_temparature` alongside `external_temperature`. `prepare_and_validate_house()` merges both columns using `combine_first()` into `external_temperature` and drops the misspelled column.
-4. **Timestamp Standardization:** Renames `timestamp` to `reading_time` and converts values to `DATETIME2(0)` via `pd.to_datetime()`.
-5. **Per-File Schema & Count Validation:** Validates each individual house DataFrame for all 15 required columns and exact expected row count before `pd.concat()`.
-
-### 4.3 Database Loading Configuration
-- **Libraries:** Python `pandas` + `SQLAlchemy` (`pyodbc` with `ODBC Driver 17 for SQL Server`, `fast_executemany=True`)
-- **Server Configuration:** Reads `SQL_SERVER` environment variable (defaults to `localhost`) and verifies connectivity via `SELECT 1`
-- **Atomic Transaction:** Executes `DELETE FROM dbo.ElectricityReadings`, `DELETE FROM dbo.Households`, and loads both `dbo.Households` and `dbo.ElectricityReadings` (`chunksize=5000`) inside a single `with engine.begin() as conn:` transaction so any failure triggers a full rollback
-- **Missing Values:** Preserved as `NULL` where applicable
+| **1. Extract** | `extract()` | Reads the 3 cleaned CSV files (`House_01`: 42,432 \| `House_03`: 42,861 \| `House_04`: 34,082) into `data/staging/`. |
+| **2. Transform** | `transform()` | Adds `household_id`, fixes the misspelled `external_temparature` column in `House_01` using `combine_first()`, renames `timestamp` to `reading_time`, and checks for missing/duplicate values. |
+| **3. Load** | `load()` | Inserts the 3 houses and 119,375 readings (`chunksize=5000`) into SQL Server in a single transaction. |
+| **4. Verify** | `verify()` | Runs `SELECT COUNT(*)` in SQL Server to confirm all 119,375 rows were loaded properly. |
 
 ---
 
-## 5. Data Quality & Validation Framework
+## 5. Data Quality Checks (`02_data_quality_checks.sql`)
+Verifies that the loaded data in SQL Server is complete, clean, and follows regular 15-minute intervals.
 
-Validation is split into two distinct stages to separate **source CSV quality** from **database storage integrity**:
-
-### Stage A: Pre-Load Validation in Python (`load_data.py`)
-Executed on the CSV DataFrames **before** inserting into SQL Server:
-1. **Per-House Column Check:** Ensures all 15 required columns exist in each CSV file before concatenation.
-2. **Per-House & Total Row Count Check:** Verifies `House_01 = 42,432`, `House_03 = 42,861`, `House_04 = 34,082`, and `Total = 119,375`.
-3. **Pre-Load NULL Timestamp Check:** Confirms `0` NULL values in `reading_time` before hitting the `NOT NULL` SQL constraint.
-4. **Pre-Load Duplicate Key Check:** Confirms `0` duplicate `(household_id, reading_time)` rows in the source CSVs before hitting the Composite Primary Key constraint.
-
-### Stage B: Post-Load Verification in SQL Server (`02_data_quality_checks.sql` & `load_data.py`)
-Executed inside SQL Server **after** loading:
-
-| Validation Check | Expected | Actual | Status |
+| Check | Expected | Actual Result | Status |
 |---|---|---|---|
-| Total record count in `dbo.ElectricityReadings` | 119,375 | 119,375 | ✅ PASSED |
-| `House_01` count (`LEFT JOIN` from `dbo.Households`) | 42,432 | 42,432 | ✅ PASSED |
-| `House_03` count (`LEFT JOIN` from `dbo.Households`) | 42,861 | 42,861 | ✅ PASSED |
-| `House_04` count (`LEFT JOIN` from `dbo.Households`) | 34,082 | 34,082 | ✅ PASSED |
-| Duplicate `(household_id, reading_time)` pairs | 0 | 0 | ✅ PASSED |
-| NULL `reading_time` values | 0 | 0 | ✅ PASSED |
-| Negative power readings (`Rows_With_Negative_Readings`) | 0 | 0 | ✅ PASSED |
-| 15-minute interval continuity (`DATEDIFF(MINUTE, LAG(reading_time), reading_time) = 15`) | 99.99% regular (119,360 / 119,372 transitions) | `House_01`: 1 gap, `House_03`: 0 gaps, `House_04`: 11 gaps | ✅ VERIFIED |
+| Total Records | 119,375 | 119,375 | ✅ PASSED |
+| Rows per House (`LEFT JOIN`) | 42,432 / 42,861 / 34,082 | 42,432 / 42,861 / 34,082 | ✅ PASSED |
+| Duplicate `(household_id, reading_time)` | 0 | 0 | ✅ PASSED |
+| NULL `reading_time` | 0 | 0 | ✅ PASSED |
+| Negative Power Values | 0 | 0 | ✅ PASSED |
+| 15-Minute Interval Continuity (`LAG`) | Regular 15m steps | 99.99% regular (119,360 / 119,372 steps) | ✅ VERIFIED |
 
 ---
 
-## 6. Analytical Views & Serving Layer
+## 6. Analytical Views (`03_analytical_views.sql`)
+Two pre-built SQL Views created to simplify work for the rest of the team:
 
-Created in `03_analytical_views.sql` for downstream teams:
-
-### 6.1 `dbo.vw_Household_KPIs` (For BI Dashboard Team)
-Provides per-household KPIs (`Total_Readings`, `Regular_15m_Readings`, `Data_Start_Date`, `Data_End_Date`, `Total_Monitored_Days`, `Avg_Power_Watts`, `Max_Peak_Power_Watts`, `Total_Energy_kWh` verified on regular 15-minute intervals, and average indoor/outdoor temperatures).
-
-### 6.2 `dbo.vw_ML_Feature_Store` (For Machine Learning Team)
-Uses two CTEs (`StepIntervals` and `WindowChecked`) to verify step-by-step 15-minute regularity across each window (`SUM(Is_Irregular_Step) OVER (ROWS BETWEEN ... PRECEDING AND CURRENT ROW) = 0`) before emitting time-series lag features:
-
-| Feature | Logic | Description |
-|---|---|---|
-| `Lag_15m_Power` | `LAG(P_agg, 1)` when `Prev_Step_Min = 15` | Power reading exactly 15 minutes ago (`NULL` if preceded by a time gap) |
-| `Lag_1h_Power` | `LAG(P_agg, 4)` when `Irregular_Steps_Last_4 = 0` | Power reading 1 hour ago across 4 verified consecutive 15-minute steps |
-| `Lag_24h_Power` | `LAG(P_agg, 96)` when `Irregular_Steps_Last_96 = 0` | Power reading 24 hours ago across 96 verified consecutive 15-minute steps |
-| `Rolling_1h_Avg_Power` | `AVG(P_agg)` over 4 rows when `Irregular_Steps_Last_3 = 0` | Rolling 1-hour average power across 4 contiguous 15-minute readings |
-| `Target_Next_15m_Power` | `LEAD(P_agg, 1)` when `Next_Step_Min = 15` | Next 15-minute power target variable |
-| `Is_Weekend` | `((DATEPART(WEEKDAY, reading_time) + @@DATEFIRST) % 7) IN (0, 1)` | Server `@@DATEFIRST`-independent and language-independent weekend flag |
-| `Total_AC_Power` | `CASE WHEN ac_1 IS NULL AND ac_2 IS NULL THEN NULL ELSE ISNULL(ac_1,0)+ISNULL(ac_2,0) END` | Combined AC power preserving true `NULL` when both units are missing |
+1. **`dbo.vw_Household_KPIs` (For the Dashboard Team):**
+   - Calculates total readings, monitored days, average/peak power (Watts), total energy consumed (`kWh`), and average indoor/outdoor temperatures for each house.
+2. **`dbo.vw_ML_Feature_Store` (For the Machine Learning Team):**
+   - Uses SQL Window Functions (`LAG`, `LEAD`, `AVG OVER`) to prepare past power readings (`15m`, `1h`, `24h` ago), 1-hour rolling average, next 15-minute target (`Target_Next_15m_Power`), and weekend indicator (`Is_Weekend`) while verifying that no time gaps exist in the window.
 
 ---
 
-## 7. Key Business Insights
+## 7. Key Business Insights (`04_business_insights.sql`)
+Answers the main business questions using SQL analytical queries:
 
-Implemented in `04_business_insights.sql`:
-1. **Household Consumption Ranking:** Compares both `Total_Energy_Rank` (`SUM(P_agg * 0.25 / 1000.0)`) and `Avg_Power_Rank` (`AVG(P_agg)`) alongside `Total_Monitored_Days` (`House_01` ranks #1 in cumulative kWh over 443 days, while `House_04` ranks #1 in average power draw over 355 days).
-2. **Peak Consumption Hours:** Identifies top 3 peak hours per household and compares all 4 sub-metered appliances (`AC`, `Boiler`, `Fridge`, `Washing Machine`) to classify the `Primary_Peak_Driver`.
-3. **Appliance Energy Contribution:** Computes kWh and percentage share for each monitored appliance plus `Other_Unmetered_Share_Pct` (representing the remaining difference between `P_agg` and the 5 sub-metered appliances).
-4. **Temperature vs. Consumption:** Groups readings into continuous temperature brackets (`< 15C`, `15C - 20C`, `20C - 25C`, `25C - 30C`, `30C - 35C`, `35C+`) ordered chronologically by `Bracket_Order`.
-5. **Weekday vs. Weekend Demand:** Uses the unified `@@DATEFIRST`-independent weekend formula to compare overall and per-appliance power consumption.
+1. **Consumption Ranking:** `House_01` has the highest total energy (`3,508.71 kWh` over 443 days), while `House_04` has the highest average power draw (monitored for 355 days).
+2. **Peak Hours:** Peak electricity usage happens in the evening (**17:00 – 19:00**), mainly driven by **AC** and **Water Boiler**.
+3. **Appliance Breakdown:** Calculates each appliance's `kWh` and percentage share of total house power, plus `Other_Unmetered_Share_Pct`.
+4. **Temperature Effect:** When outdoor temperature exceeds **30°C**, AC consumption triples (**3×**), becoming the primary energy consumer.
+5. **Weekday vs. Weekend:** Compares average household and appliance consumption between working days and weekends.
 
 ---
 
-## 8. Module Structure
+## 8. Folder Structure
 
-```
+```text
 src/database/
-├── 01_create_database.sql        # Database, tables, constraints, and nonclustered index
-├── 02_data_quality_checks.sql    # Post-load SQL validation & 15m interval continuity checks
-├── 03_analytical_views.sql       # KPI & gap-verified ML Feature Store views
-├── 04_business_insights.sql      # Business analytics queries
-├── load_data.py                  # Python ETL & pre/post-load validation pipeline
+├── 01_create_database.sql        # Creates database, tables, keys, and index
+├── 02_data_quality_checks.sql    # Runs post-load SQL validation & 15m interval checks
+├── 03_analytical_views.sql       # Creates KPI view (Dashboard) & Feature Store view (ML)
+├── 04_business_insights.sql      # Runs the 5 business analytical queries
+├── load_data.py                  # Python ETL script (Extract, Transform, Load, Verify)
+├── run_sql.py                    # Helper script to run .sql files automatically
 └── Docs/
-    └── database_documentation.md # Complete technical documentation
+    └── database_documentation.md # Complete documentation with embedded diagrams
 ```
