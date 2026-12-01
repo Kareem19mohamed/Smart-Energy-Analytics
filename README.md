@@ -114,6 +114,9 @@ Smart-Energy-Analytics/
 │   ├── quality_issues/            # Dirty source data: the ETL input
 │   ├── cleaned/                   # Output of clean_data
 │   └── staging/                   # Temporary files between tasks (not committed)
+├── docs/
+│   ├── forecasting.md             # Forecasting documentation
+│   └── results/                   # summary.png + summary_all.csv (forecasting results)
 ├── src/
 │   ├── data_processing/
 │   │   ├── __init__.py
@@ -128,9 +131,13 @@ Smart-Energy-Analytics/
 │   │   ├── README.md
 │   │   └── Docs/
 │   ├── models/
-│   │   └── forecasting.py             # Predictive modeling & load forecasting
+│   │   ├── __init__.py
+│   │   ├── forecasting.py             # XGBoost forecasting (run this)
+│   │   └── xgboost_all_houses.ipynb   # Experiments and plots
 │   └── dashboard/
 │       └── app.py                     # Visualization application
+├── tests/
+│   └── test_forecasting.py        # Tests: no data leakage, lags, end-to-end run
 ├── main.py                  # Local entry point: ingest + inject issues + clean
 ├── Dockerfile               # Airflow image with the SQL Server ODBC driver
 ├── docker-compose.yml       # Airflow services
@@ -243,11 +250,65 @@ python main.py     # raw -> processed -> quality_issues -> cleaned
 | Import Error at the top of the Airflow page | Open it to read the message. Usually a missing file or a wrong mount in `docker-compose.yml`. |
 
 ---
+## 📈 Load Forecasting (XGBoost)
 
+Forecasts the consumption (`P_agg`) of House_01, House_03 and House_04 at three horizons: 15 minutes, 1 hour and 1 day. The `xgb_delta` model predicts the change from the last known value and beats the naive baseline in all 9 house/horizon combinations.
+
+![Forecast error comparison](docs/results/summary.png)
+
+| Horizon | House_01 | House_03 | House_04 |
+|---|---|---|---|
+| 15 min | 25.7 → 24.1 | 40.4 → 28.4 | 35.5 → 27.7 |
+| 1 hour | 49.8 → 40.1 | 74.1 → 51.0 | 59.8 → 50.6 |
+| 1 day | 99.9 → 84.2 | 93.1 → 67.8 | 90.1 → 60.8 |
+
+WAPE %, naive baseline → XGBoost (lower is better). Full explanation: [docs/forecasting.md](docs/forecasting.md).
+
+### How to run it
+
+**Requirements:** Python 3.10+. The forecasting step is independent of Docker, Airflow and SQL Server: it only needs the cleaned CSV files in `data/cleaned`.
+
+**1. Install the packages**
+```powershell
+pip install -r requirements.txt
+```
+
+**2. Make sure the cleaned data exists.** The script reads `data/cleaned/House_01_cleaned.csv`, `House_03_cleaned.csv` and `House_04_cleaned.csv` and never modifies them. If the folder is empty or missing, generate it from `data/quality_issues`:
+```powershell
+python -c "from src.data_processing import clean_data; clean_data.main()"
+```
+
+**3. Quick check (about 1 minute)**
+```powershell
+python src/models/forecasting.py --houses House_04 --horizons 4 --skip-direct
+```
+It should print a line like `h=4 House_04: naive WAPE=59.8%  xgb_delta WAPE=50.6%`.
+
+**4. Full run (about 5 minutes)**
+```powershell
+python src/models/forecasting.py
+```
+
+**5. Run the tests**
+```powershell
+pip install pytest
+python -m pytest tests -q
+```
+
+### What you get
+
+| Path | Content | In Git |
+|---|---|---|
+| `outputs_h1/`, `outputs_h4/`, `outputs_h96/` | trained models, `predictions_<house>.csv`, `metrics_<house>.json`, `summary.csv` | no (generated locally) |
+| `docs/results/summary_all.csv` and `summary.png` | results for all houses and horizons | yes |
+
+The folder number is the horizon in 15-minute steps: `h1` = 15 min, `h4` = 1 hour, `h96` = 1 day. For plots, read `outputs_h<H>/predictions_<house>.csv` (columns: `actual`, `naive_last`, `xgb_delta`). The experiments and plots are in `src/models/xgboost_all_houses.ipynb`.
+
+> Running the script overwrites `docs/results/summary.*` with your own numbers. Results can differ slightly between machines and library versions.
 ## 🛠️ Tech Stack
 - **Language**: Python 3
 - **Data Engineering**: Pandas, Pathlib, SQLAlchemy, pyodbc
 - **Orchestration**: Apache Airflow (Docker)
 - **Storage**: SQL Server (CSV files between pipeline stages)
 - **Analytics & Visualization**: SQL views and queries, Matplotlib / Streamlit *(planned)*
-- **Machine Learning**: Scikit-Learn / Statsmodels *(planned)*
+- **Machine Learning**: XGBoost, pandas, Matplotlib (`requirements.txt`)
