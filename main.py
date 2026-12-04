@@ -1,35 +1,27 @@
 """
 Smart Energy Analytics — Pipeline Entry Point.
 
-Orchestrates ingestion, month-by-month temporal resampling,
-environmental dataset alignment, quality issue injection,
-and data cleaning. Run this file to execute the full pipeline.
+Orchestrates the Bronze -> Silver data pipeline:
+  1. Bronze (optional, when raw external folders are present): ingests
+     monthly electrical and environmental CSVs, resamples electrical
+     readings to 15-minute intervals, and aligns into data/raw/.
+  2. Silver: executes rule-based cleaning, deduplication, physical-range
+     filtering, stuck-sensor detection, and time-series imputation into
+     data/cleaned/.
 """
 import os
 from pathlib import Path
 import pandas as pd
 from src.data_processing import data_ingestion as ingestion, data_transformation as transformation
-from src.data_processing import inject_quality_issues, clean_data
+from src.data_processing import clean_data
 
-PROJECT_ROOT = Path(__file__).resolve().parent
-root_dir = Path(os.getenv("RAW_DATA_DIR", PROJECT_ROOT / "data" / "raw"))
-output_folder = Path(os.getenv("PROCESSED_DIR", PROJECT_ROOT / "data" / "processed"))
+root_dir = Path(os.getenv("RAW_SOURCE_DIR", "data/raw_source"))
+output_folder = Path("data/raw")
 output_folder.mkdir(parents=True, exist_ok=True)
 
 
 def run_pipeline() -> None:
-    """
-    Execute the data ingestion and preprocessing pipeline across all target houses.
-
-    Steps per house:
-      1. Discover and load monthly electrical CSV files (excluding metadata).
-      2. Resample each monthly electrical file individually to 15-minute intervals
-         to preserve monthly data integrity.
-      3. Concatenate the resampled monthly electrical frames.
-      4. Load and concatenate environmental CSV files.
-      5. Join electrical and environmental frames on their DatetimeIndex.
-      6. Export the final merged dataset to data/processed/<house_name>.csv.
-    """
+    """Ingest and time-align raw monthly house CSVs into data/raw/."""
     for house in sorted(root_dir.iterdir()):
         if not house.is_dir():
             continue
@@ -58,13 +50,14 @@ def run_pipeline() -> None:
 
         out_path = output_folder / f"{house.name}.csv"
         house_df.to_csv(out_path, index=True)
-        print(f"Processing {house.name} completed")
+        print(f"Ingestion for {house.name} completed -> {out_path}")
 
 
 def main() -> None:
     """Run the full Smart Energy Analytics pipeline end to end."""
-    run_pipeline()
-    inject_quality_issues.main()
+    raw_ready = all((output_folder / f"{h}.csv").exists() for h in clean_data.HOUSES)
+    if not raw_ready and root_dir.exists():
+        run_pipeline()
     clean_data.main()
 
 

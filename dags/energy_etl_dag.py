@@ -17,15 +17,15 @@ default_args = {
 
 
 def extract_source():
-    """Pull the dirty source files and report what we got. Nothing is changed."""
-    root = Path(os.getenv("DATA_ROOT", "/opt/airflow/data")) / "quality_issues"
+    """Validate raw source files and report row counts."""
+    root = Path(os.getenv("DATA_ROOT", "/opt/airflow/data")) / "raw"
     for house in HOUSES:
-        path = root / f"{house}_with_issues.csv"
+        path = root / f"{house}.csv"
         if not path.exists():
             raise FileNotFoundError(f"Source file missing: {path}")
         with open(path, encoding="utf-8") as f:
             rows = sum(1 for _ in f) - 1
-        print(f"{house}: {rows:,} rows pulled from the dirty source")
+        print(f"{house}: {rows:,} rows found in raw source")
 
 
 def clean():
@@ -45,7 +45,7 @@ def create_views():
 
 with DAG(
     dag_id="energy_etl",
-    description="Dirty source data -> clean data -> SQL Server",
+    description="Raw smart-meter data -> clean data -> SQL Server",
     start_date=datetime(2026, 1, 1),
     schedule=None,
     catchup=False,
